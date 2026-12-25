@@ -64,5 +64,20 @@ namespace SAM.Core.Tas
 
         /// <summary>Warning. A workflow note a step marked as an issue (<c>Modify.NotePrefix_Issue</c>).</summary>
         public const string WorkflowIssue = "TAS-WF-003";
+
+        /// <summary>Warning. A system component the export to TAS Systems left out.</summary>
+        public const string TPDComponentSkipped = "TAS-TPD-001";
+
+        /// <summary>Warning. An air or liquid connection the export to TAS Systems left out.</summary>
+        public const string TPDConnectionSkipped = "TAS-TPD-002";
+
+        /// <summary>Warning. A coil or fan exported without a heating, cooling or electrical group, so TAS Systems reports no energy use for it.</summary>
+        public const string TPDEnergyGroupMissing = "TAS-TPD-003";
+
+        /// <summary>Warning. A room exported without a zone load from the building simulation (TSD).</summary>
+        public const string TPDZoneLoadMissing = "TAS-TPD-004";
+
+        /// <summary>Error. TAS Systems answered that the simulation requested with the export failed.</summary>
+        public const string TPDSimulationFailed = "TAS-TPD-005";
     }
 }
