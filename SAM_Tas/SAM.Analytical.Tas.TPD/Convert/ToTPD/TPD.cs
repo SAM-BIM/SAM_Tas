@@ -33,6 +33,21 @@ namespace SAM.Analytical.Tas.TPD
         /// </summary>
         public static bool ToTPD(this SystemEnergyCentre systemEnergyCentre, string path_TPD, string path_TSD, SystemEnergyCentreConversionSettings systemEnergyCentreConversionSettings, SystemVentilationConversionContext systemVentilationConversionContext)
         {
+            return ToTPD(systemEnergyCentre, path_TPD, path_TSD, systemEnergyCentreConversionSettings, systemVentilationConversionContext, null);
+        }
+
+        /// <summary>
+        /// As the overload without <paramref name="diagnostics"/>, and reports everything the export left out: each
+        /// component and connection with no TAS counterpart, each coil or fan with no energy group, each room with no
+        /// zone load, and TAS's own answer when the simulation failed.
+        /// </summary>
+        /// <param name="diagnostics">Collection to add to, or null to run without a report.</param>
+        /// <returns>
+        /// False also when a simulation was requested and TAS answered that it failed; the document is still saved so
+        /// it can be opened and inspected. Every overload answers this way.
+        /// </returns>
+        public static bool ToTPD(this SystemEnergyCentre systemEnergyCentre, string path_TPD, string path_TSD, SystemEnergyCentreConversionSettings systemEnergyCentreConversionSettings, SystemVentilationConversionContext systemVentilationConversionContext, Core.Diagnostics diagnostics)
+        {
             if (systemEnergyCentre == null)
             {
                 return false;
@@ -74,7 +89,7 @@ namespace SAM.Analytical.Tas.TPD
 
                     TSDData tSDData = energyCentre.GetTSDData(1);
 
-                    result = ToTPD(systemEnergyCentre, tPDDoc, profiler, systemVentilationConversionContext);
+                    result = ToTPD(systemEnergyCentre, tPDDoc, profiler, systemVentilationConversionContext, diagnostics);
 
                     if (systemEnergyCentreConversionSettings == null)
                     {
@@ -84,12 +99,16 @@ namespace SAM.Analytical.Tas.TPD
                     if (systemEnergyCentreConversionSettings.Simulate)
                     {
                         profiler.Step("Simulating");
-                        tPDDoc.Simulate(
+                        string returned = tPDDoc.Simulate(
                             systemEnergyCentreConversionSettings.StartHour + 1,
                             systemEnergyCentreConversionSettings.EndHour + 1,
                             0);
 
-                        if (systemEnergyCentreConversionSettings.IncludeComponentResults)
+                        bool simulated = diagnostics.AddSimulationAnswer(returned, path_TPD);
+                        result = result && simulated;
+
+                        //A failed run leaves no results of its own to copy.
+                        if (simulated && systemEnergyCentreConversionSettings.IncludeComponentResults)
                         {
                             profiler.Step("Copying component results");
                             Modify.CopyResults(energyCentre, systemEnergyCentre, systemEnergyCentreConversionSettings.StartHour + 1, systemEnergyCentreConversionSettings.EndHour + 1);
@@ -122,7 +141,9 @@ namespace SAM.Analytical.Tas.TPD
         // presence changes two things: rooms are materialised one native zone each rather than through a
         // replicated ComponentGroup (see the group block below for why a group cannot carry a per-room
         // duty), and the return value becomes the reconciliation's verdict rather than "it ran".
-        internal static bool ToTPD(this SystemEnergyCentre systemEnergyCentre, TPDDoc tPDDoc, TPDProfiler profiler, SystemVentilationConversionContext systemVentilationConversionContext)
+        //
+        // diagnostics, when given, collects everything the export left out. It never changes what is exported.
+        internal static bool ToTPD(this SystemEnergyCentre systemEnergyCentre, TPDDoc tPDDoc, TPDProfiler profiler, SystemVentilationConversionContext systemVentilationConversionContext, Core.Diagnostics diagnostics = null)
         {
             EnergyCentre energyCentre = tPDDoc.EnergyCentre;
 
@@ -195,6 +216,12 @@ namespace SAM.Analytical.Tas.TPD
 
                     List<Core.Systems.SystemLabel> systemLabels = systemPlantRoom.GetSystemObjects<Core.Systems.SystemLabel>();
 
+                    //What was exported and what was not, for the report at the end of the plant room.
+                    HashSet<Guid> guids_Skipped = new HashSet<Guid>();
+                    HashSet<Guid> guids_Exported_Liquid = new HashSet<Guid>();
+                    HashSet<Guid> guids_Exported_Air = new HashSet<Guid>();
+                    HashSet<Guid> guids_Connected = new HashSet<Guid>();
+
                     profiler?.Step("Plantroom: liquid systems");
                     List<LiquidSystem> liquidSystems = systemPlantRoom.GetSystems<LiquidSystem>();
                     if (liquidSystems != null && liquidSystems.Count != 0)
@@ -227,6 +254,13 @@ namespace SAM.Analytical.Tas.TPD
                                         continue;
                                     }
 
+                                    //Only drawable collections have a TAS conversion; the call below cannot bind to any other.
+                                    if (!(systemCollection is Geometry.Systems.IDisplaySystemObject))
+                                    {
+                                        diagnostics.AddSkippedComponent(systemCollection, guids_Skipped);
+                                        continue;
+                                    }
+
                                     PlantComponent plantComponent_TPD = ToTPD(systemCollection as dynamic, plantRoom) as PlantComponent;
 
                                     dictionary_SystemComponents_TPD[(systemCollection as dynamic).Guid] = plantComponent_TPD;
@@ -244,6 +278,9 @@ namespace SAM.Analytical.Tas.TPD
                                     }
                                 }
                             }
+
+                            //Recorded here as well as below: a liquid system holding groups only stops at the next line.
+                            guids_Exported_Liquid.UnionWith(dictionary_SystemComponents_TPD.Keys);
 
                             if (systemComponents == null || systemComponents.Count == 0)
                             {
@@ -402,6 +439,12 @@ namespace SAM.Analytical.Tas.TPD
 
                                 if (plantComponent_TPD == null)
                                 {
+                                    //An air-side coil may belong to a liquid system too; it is exported with its air system.
+                                    if (!(systemComponent_Temp is IAirSystemComponent))
+                                    {
+                                        diagnostics.AddSkippedComponent(systemComponent_Temp, guids_Skipped);
+                                    }
+
                                     continue;
                                 }
 
@@ -411,6 +454,12 @@ namespace SAM.Analytical.Tas.TPD
                             }
 
                             Create.Pipes(systemPlantRoom, plantRoom, dictionary_SystemComponents_TPD, out Dictionary<Guid, Pipe> dictionary_Pipes);
+                            guids_Exported_Liquid.UnionWith(dictionary_SystemComponents_TPD.Keys);
+                            if (dictionary_Pipes != null)
+                            {
+                                guids_Connected.UnionWith(dictionary_Pipes.Keys);
+                            }
+
                             dictionary_PlantController = Create.PlantControllers(systemPlantRoom, plantRoom, liquidSystem, dictionary_SystemComponents_TPD, dictionary_Pipes);
 
                             if(systemLabels != null)
@@ -468,6 +517,7 @@ namespace SAM.Analytical.Tas.TPD
 
                             if (plantComponent_TPD == null)
                             {
+                                diagnostics.AddSkippedComponent(systemComponent_Temp, guids_Skipped);
                                 continue;
                             }
 
@@ -642,8 +692,12 @@ namespace SAM.Analytical.Tas.TPD
 
                                     if (systemComponent_TPD == null)
                                     {
+                                        diagnostics.AddSkippedComponent(systemComponent_Temp, guids_Skipped);
                                         continue;
                                     }
+
+                                    diagnostics.AddMissingEnergyGroup(systemPlantRoom, systemComponent_Temp, guids_Exported_Liquid);
+                                    diagnostics.AddMissingZoneLoad(systemComponent_Temp, systemComponent_TPD);
 
                                     //The template's supply damper used the nearest-zone rule because a
                                     //replicated group put exactly one zone behind each copy. The explicit
@@ -680,6 +734,12 @@ namespace SAM.Analytical.Tas.TPD
                                 }
 
                                 Create.Ducts(systemPlantRoom, system, dictionary_SystemComponent, out Dictionary<Guid, Duct> dictionary_Ducts, systemVentilationConversionContext);
+                                guids_Exported_Air.UnionWith(dictionary_SystemComponent.Keys);
+                                if (dictionary_Ducts != null)
+                                {
+                                    guids_Connected.UnionWith(dictionary_Ducts.Keys);
+                                }
+
                                 dictionary_Controller = Create.Controllers(systemPlantRoom, system, airSystem, dictionary_SystemComponent, dictionary_Ducts, false);
 
                                 if(systemLabels != null)
@@ -1124,6 +1184,11 @@ namespace SAM.Analytical.Tas.TPD
                         systemEnergyCentre.Add(systemPlantRoom);
                     }
 
+                    if (diagnostics != null)
+                    {
+                        diagnostics.AddSkippedConnections(systemPlantRoom, new SystemType(typeof(LiquidSystem)), guids_Exported_Liquid, guids_Skipped, guids_Connected);
+                        diagnostics.AddSkippedConnections(systemPlantRoom, new SystemType(typeof(AirSystem)), guids_Exported_Air, guids_Skipped, guids_Connected);
+                    }
                 }
             }
 
