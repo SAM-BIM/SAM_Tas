@@ -1,5 +1,14 @@
 # Project Progress - SAM_Tas (2026-Q4)
 
+## Q4 release merged into master (SAM_Tas#110) - 2026-12-29
+
+- **PR/status:** [SAM_Tas#110](https://github.com/SAM-BIM/SAM_Tas/pull/110) merged into `master` at `b003f8804dd3bbbf3fb0cc645fb663effa5e25fe` on 2026-12-29.
+- **Work:** promoted `release/2026-Q4` (`55a068cd22ae8baf2f19b9650940ec742c0eae05`) into `master` with a merge commit. The merge tree equals the release tree.
+- **Decisions:** the release branch is `sow/2026-Q4` without the internal agent and continuity files; other internal-looking documentation is retained, and non-essential documentation housekeeping is deferred to Q1 (owner, 2026-12-29).
+- **Validation:** push-to-`master` runs on the merge commit: [Build (Windows) success](https://github.com/SAM-BIM/SAM_Tas/actions/runs/52549452647).
+- **Remaining gaps:** Not done, as instructed: installer, tags, publication, deployment, quarter freeze, Q1 bootstrap. `sow/2026-Q4` and `release/2026-Q4` are kept.
+- **Follow-up:** none for this merge. Installer, tags and publication remain a separate owner decision.
+
 ## Q4 Mollier and Tas Systems export closeout - 2026-12-25
 
 - [#108](https://github.com/SAM-BIM/SAM_Tas/pull/108) merged into `sow/2026-Q4` at 18:43:06 UTC with owner approval for `2d83f80000bd41f64efdab74dd1bef0995aff64f`. Merge `4e1fd5cf4e8c8609aaa61aa34c78f76da6f478e1` has parents `922044fa` and the approved head. Its tree matches that head exactly. Only the [PR record](Documentation/Mollier-TasExport-Q4-PR.md) changed after tested code `a541beb812bcfde002b95e227f5682e1412c5678`.
