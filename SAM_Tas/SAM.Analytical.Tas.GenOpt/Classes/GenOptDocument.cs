@@ -1,15 +1,21 @@
-﻿using System.Collections.Generic;
-using System.Diagnostics;
+﻿// SPDX-License-Identifier: LGPL-3.0-or-later
+// Copyright (c) 2020-2026 Michal Dengusiak & Jakub Ziolkowski and contributors
+
+using SAM.Math;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace SAM.Analytical.Tas.GenOpt
 {
+    /// <summary>
+    /// A GenOpt-compatible optimisation definition (parameters, objectives, algorithm, settings and the TasGenExecute
+    /// script) for a Tas workspace. It is run by <see cref="RunNative"/>; the GenOpt-format file objects
+    /// (<see cref="CommandFile"/>, <see cref="ConfigFile"/>, ...) describe the same definition in GenOpt's syntax and
+    /// are kept for compatibility. The legacy Java GenOpt execution route (<c>Run()</c>: GenOpt.bat, java, genopt.jar,
+    /// <c>cmd /c</c>, the Tas Manager project registry) was retired in PR6.
+    /// </summary>
     public class GenOptDocument
     {
-        private string configFileName = "Config.ini";
-        private string executableFileName = "GenOpt.bat";
-        private string outputFileName = "TasOutputs.txt";
-
         private string directory = null;
 
         private Script script = new Script(string.Empty);
@@ -18,9 +24,6 @@ namespace SAM.Analytical.Tas.GenOpt
         private Algorithm algorithm = new GoldenSectionAlgorithm();
         private OptimizationSettings optimizationSettings = new OptimizationSettings();
         private ObjectiveFunctionLocation objectiveFunctionLocation = new ObjectiveFunctionLocation();
-        private IO iO = new IO();
-        private SimulationError simulationError = new SimulationError();
-        private SimulationStart simulationStart = new SimulationStart();
 
         public GenOptDocument(string directory)
         {
@@ -37,129 +40,66 @@ namespace SAM.Analytical.Tas.GenOpt
             return directory;
         }
 
-        public bool Run()
+        /// <summary>
+        /// Runs this optimisation natively: the SAM.Math kernel drives <c>TasGenExecute.exe</c> directly
+        /// (TASGENEXECUTE_PROTOCOL.md). Java, GenOpt, cmd.exe and the Tas Manager registry are not used. This is the
+        /// only way to run a <see cref="GenOptDocument"/>.
+        /// <para>
+        /// Supported algorithms are GPSHookeJeeves and GoldenSection (<see cref="Convert.NativeAlgorithmTypes"/>), with
+        /// GenOpt-compatible settings. Every other algorithm, GPSCoordinateSearch included, throws
+        /// <see cref="System.NotSupportedException"/>. Invalid settings, or settings GenOpt itself would not accept, throw
+        /// <see cref="GenOptCompatibilityException"/> before anything runs.
+        /// </para>
+        /// <para>
+        /// The run gets its own folder under <paramref name="runsDirectory"/> (default: <c>SAM_NativeGenOpt</c> in the
+        /// workspace). It holds the project snapshot (Script.txt plus the workspace's T3D/TBD/TPD/TSD/TWD files) and one
+        /// fresh folder per evaluation attempt. Evaluations run one at a time. Cancellation is cooperative: a running
+        /// TasGenExecute finishes normally, then the run stops with <see cref="OptimisationOutcome.Cancelled"/>.
+        /// </para>
+        /// </summary>
+        /// <param name="runsDirectory">Parent of the run folder; keep it short. Null for the default.</param>
+        /// <param name="tasGenExecutePath">TasGenExecute.exe; null for the installed one (<see cref="Query.TasGenOptExecutePath"/>).</param>
+        /// <param name="progress">Kernel progress, one notification per trace entry.</param>
+        /// <param name="cancellationToken">Stops the run before the next evaluation.</param>
+        public NativeGenOptRun RunNative(string runsDirectory = null, string tasGenExecutePath = null, System.IProgress<OptimisationProgress> progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken))
         {
             if (!IsValid())
             {
-                return false;
+                throw new GenOptCompatibilityException("The TasGenExecute script is empty.");
             }
 
             string directory = GetDirectory();
-            if (string.IsNullOrWhiteSpace(directory) || !System.IO.Directory.Exists(directory))
+            if (directory == null)
             {
-                return false;
+                throw new System.IO.DirectoryNotFoundException("The optimisation workspace does not exist: '" + this.directory + "'.");
             }
 
-            if (string.IsNullOrWhiteSpace(directory) || !System.IO.Directory.Exists(directory))
+            // Map and validate everything before any folder is created or any process is started.
+            List<NumberParameter> numberParameters = Convert.NumberParameters(parameters);
+            List<Objective> objectives = Convert.Objectives(objectiveFunctionLocation);
+            OptimisationProblem problem = Convert.ToSAM_OptimisationProblem(numberParameters.ConvertAll(x => (IParameter)x), objectiveFunctionLocation);
+            if (optimizationSettings == null)
             {
-                return false;
+                throw new GenOptCompatibilityException("OptimizationSettings is required.");
             }
 
-            string command = Create.Command(directory);
-            if(string.IsNullOrWhiteSpace(command))
+            Optimiser optimiser = Convert.ToSAM_Optimiser(algorithm, optimizationSettings, numberParameters.Count);
+
+            string executablePath = string.IsNullOrWhiteSpace(tasGenExecutePath) ? Query.TasGenOptExecutePath() : tasGenExecutePath;
+            if (!System.IO.File.Exists(executablePath))
             {
-                return false;
+                throw new System.IO.FileNotFoundException("TasGenExecute was not found.", executablePath);
             }
 
-            if(simulationStart == null)
-            {
-                simulationStart = new SimulationStart();
-            }
+            NativeGenOptWorkspace workspace = NativeGenOptWorkspace.Create(
+                directory,
+                script.Text,
+                string.IsNullOrWhiteSpace(runsDirectory) ? System.IO.Path.Combine(directory, "SAM_NativeGenOpt") : runsDirectory);
 
-            simulationStart.Command = command;
+            TasGenExecuteObjectiveEvaluator evaluator = new TasGenExecuteObjectiveEvaluator(executablePath, workspace.ProjectDirectory, workspace.EvaluationsDirectory, numberParameters, objectives);
+            OptimisationResult result = optimiser.Run(problem, evaluator, progress, cancellationToken);
 
-            ScriptFile scriptFile = ScriptFile;
-            if(scriptFile != null)
-            {
-                string path = System.IO.Path.Combine(directory, "Script.txt");
-                if(!string.IsNullOrWhiteSpace(path))
-                {
-                    scriptFile.Save(path);
-                }
-            }
-            
-            CommandFile commandFile = CommandFile;
-            if(commandFile != null)
-            {
-                string path = GetPath(FileType.Command);
-                if (!string.IsNullOrWhiteSpace(path))
-                {
-                    commandFile.Save(path);
-                }
-            }
-
-            ConfigFile configFile = ConfigFile;
-            if (configFile != null)
-            {
-                string path = System.IO.Path.Combine(directory, configFileName);
-                if (!string.IsNullOrWhiteSpace(path))
-                {
-                    configFile.Save(path);
-                }
-            }
-
-            SimulationConfigFile simulationConfigFile = SimulationConfigFile;
-            if (simulationConfigFile != null)
-            {
-                string path = GetPath(FileType.Configuration);
-                if (!string.IsNullOrWhiteSpace(path))
-                {
-                    simulationConfigFile.Save(path);
-                }
-            }
-
-            TemplateFile templateFile = TemplateFile;
-            if (templateFile != null)
-            {
-                string path = GetPath(FileType.Template);
-                if (!string.IsNullOrWhiteSpace(path))
-                {
-                    templateFile.Save(path);
-                }
-            }
-
-            ParameterFile parameterFile = ParameterFile;
-            if (parameterFile != null)
-            {
-                string path = GetPath(FileType.Input);
-                if (!string.IsNullOrWhiteSpace(path))
-                {
-                    parameterFile.Save(path);
-                }
-            }
-
-            OutputFile outputFile = OutputFile;
-            if (outputFile != null)
-            {
-                string path = System.IO.Path.Combine(directory, outputFileName);
-                if (!string.IsNullOrWhiteSpace(path))
-                {
-                    outputFile.Save(path);
-                }
-            }
-
-            bool result = false;
-
-            Core.Tas.Modify.SetProjectDirectory(directory);
-
-            ExecutableFile executableFile = ExecutableFile;
-            if(executableFile != null)
-            {
-                string path = System.IO.Path.Combine(directory, executableFileName);
-                if (!string.IsNullOrWhiteSpace(path))
-                {
-                    executableFile.Save(path);
-
-                    ProcessStartInfo processStartInfo = new ProcessStartInfo(path);
-                    Process process = Process.Start(processStartInfo);
-                    process.WaitForExit();
-                    process.Close();
-
-                    result = true;
-                }
-            }
-
-            return result;
+            return new NativeGenOptRun(workspace, numberParameters.ConvertAll(x => x.Name), objectives.ConvertAll(x => x.Name), result);
         }
 
         bool IsValid()
@@ -182,20 +122,6 @@ namespace SAM.Analytical.Tas.GenOpt
             set
             {
                 directory = value;
-            }
-        }
-
-        public ExecutableFile ExecutableFile
-        {
-            get
-            {
-                string directory = GetDirectory();
-                if (string.IsNullOrWhiteSpace(directory) || !System.IO.Directory.Exists(directory))
-                {
-                    return null;
-                }
-
-                return new ExecutableFile(Query.TasGenOptJavaPath(), System.IO.Path.Combine(directory, configFileName));
             }
         }
 
@@ -223,19 +149,6 @@ namespace SAM.Analytical.Tas.GenOpt
                 };
 
                 return new ConfigFile() { Simulation = simulation, Optimization = optimization };
-            }
-        }
-
-        public SimulationConfigFile SimulationConfigFile
-        {
-            get
-            {
-                return new SimulationConfigFile()
-                {
-                    SimulationError = simulationError,
-                    IO = iO,
-                    SimulationStart = simulationStart,
-                };
             }
         }
 
@@ -448,89 +361,18 @@ namespace SAM.Analytical.Tas.GenOpt
             }
         }
 
-        public string ErrorMessage
+        /// <summary>The OptimizationSettings section (MaxIte, MaxEqualResults, ...).</summary>
+        public OptimizationSettings OptimizationSettings
         {
             get
             {
-                return simulationError?.ErrorMessage;
+                return optimizationSettings;
             }
 
             set
             {
-                if(simulationError == null)
-                {
-                    simulationError = new SimulationError();
-                }
-
-                simulationError.ErrorMessage = value;
+                optimizationSettings = value;
             }
         }
-
-        public NumberFormat? NumberFormat
-        {
-            get
-            {
-                return iO?.NumberFormat;
-            }
-
-            set
-            {
-                if(value == null || !value.HasValue)
-                {
-                    return;
-                }
-
-                if(iO == null)
-                {
-                    iO = new IO();
-                }
-
-                iO.NumberFormat = value.Value;
-
-            }
-        }
-
-        public string Command
-        {
-            get
-            {
-                return simulationStart?.Command;
-            }
-
-            set
-            {
-                if(simulationStart == null)
-                {
-                    simulationStart = new SimulationStart();
-                }
-
-                simulationStart.Command = value;
-            }
-        }
-
-        public bool? WriteInputFileExtension
-        {
-            get
-            {
-                return simulationStart?.WriteInputFileExtension;
-            }
-
-            set
-            {
-                if(value == null || !value.HasValue)
-                {
-                    return;
-                }
-
-                if(simulationStart == null)
-                {
-                    simulationStart = new SimulationStart();
-                }
-
-                simulationStart.WriteInputFileExtension = value.Value;
-            }
-        }
-
-
     }
 }

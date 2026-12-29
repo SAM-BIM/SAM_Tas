@@ -103,6 +103,11 @@ namespace SAM.Analytical.Tas
                     //all-non-shade SAM centroid.
                     Dictionary<string, TBD.zone> zonesByGuid = new Dictionary<string, TBD.zone>(zones.Count);
                     Dictionary<string, TBD.zone> zonesByName = new Dictionary<string, TBD.zone>(zones.Count);
+
+                    //Zones the direct SAM -> T3D route made carry the SAM space they were made from in their
+                    //description (Query.ZoneDescription), and that outranks every other identity. Absent - so
+                    //empty - for every zone the gbXML route makes, which then resolve exactly as they always did.
+                    Dictionary<System.Guid, TBD.zone> zonesBySpaceGuid_Description = new Dictionary<System.Guid, TBD.zone>();
                     foreach (TBD.zone z in zones)
                     {
                         if (z == null) continue;
@@ -110,13 +115,15 @@ namespace SAM.Analytical.Tas
                             zonesByGuid[z.GUID] = z;
                         if (!string.IsNullOrWhiteSpace(z.name))
                             zonesByName[z.name] = z;
+                        if (z.description.TryGetSpaceGuid(out System.Guid spaceGuid_Description))
+                            zonesBySpaceGuid_Description[spaceGuid_Description] = z;
                     }
 
                     Dictionary<System.Guid, TBD.zone> zonesBySpaceGuid = new Dictionary<System.Guid, TBD.zone>(spaces.Count);
                     foreach (Space space in spaces)
                     {
                         zoneGuids_Spaces.TryGetValue(space.Guid, out string spaceZoneGuid);
-                        TBD.zone zone = Query.ResolvedZone(spaceZoneGuid, space?.Name, zonesByGuid, zonesByName);
+                        TBD.zone zone = Query.ResolvedZone(space.Guid, zonesBySpaceGuid_Description, spaceZoneGuid, space?.Name, zonesByGuid, zonesByName);
                         if (zone != null)
                         {
                             zonesBySpaceGuid[space.Guid] = zone;
@@ -129,8 +136,13 @@ namespace SAM.Analytical.Tas
                     //difference of the two sides' SHARED-zone panel bounding-box centroids - the same
                     //compensation Modify.SetApertureTypes applies for the same reason. Null when either side
                     //has no panels: the match below is then exactly what it was before this compensation.
+                    //Not on a TBD the direct SAM -> T3D route made (its zones carry the [SpaceGuid] description): that
+                    //TBD keeps SAM's own coordinates (DIRECT_T3D_ROUTE.md, gating: TBD min = SAM min), so there is no
+                    //shift to compensate. With UseBEWidths ON its shell is also SHRUNK by each element's half width,
+                    //unequally top and bottom, and the centroid difference would then be a false translation of a few
+                    //centimetres that moved every point off its panel.
                     Vector3D translation = null;
-                    AdjacencyCluster adjacencyCluster_TBD = building.ToSAM();
+                    AdjacencyCluster adjacencyCluster_TBD = zonesBySpaceGuid_Description.Count != 0 ? null : building.ToSAM();
                     if (adjacencyCluster_TBD != null)
                     {
                         List<Space> spaces_SAM_Shared = spaces.FindAll(x => x != null && zonesBySpaceGuid.ContainsKey(x.Guid));
@@ -177,9 +189,36 @@ namespace SAM.Analytical.Tas
                             continue;
                         }
 
+                        //This space's apertures by GUID, each with its host, for the identity match below.
+                        Dictionary<System.Guid, Aperture> apertures_Space = new Dictionary<System.Guid, Aperture>();
+                        Dictionary<System.Guid, Panel> hosts_Space = new Dictionary<System.Guid, Panel>();
+                        foreach (Panel panel_Space in panels_Space)
+                        {
+                            List<Aperture> apertures_Panel = panel_Space?.Apertures;
+                            if (apertures_Panel == null)
+                            {
+                                continue;
+                            }
+
+                            foreach (Aperture aperture_Panel in apertures_Panel)
+                            {
+                                if (aperture_Panel != null)
+                                {
+                                    apertures_Space[aperture_Panel.Guid] = aperture_Panel;
+                                    hosts_Space[aperture_Panel.Guid] = panel_Space;
+                                }
+                            }
+                        }
+
                         foreach (TBD.IZoneSurface zoneSurface in zoneSurfaces)
                         {
-                            Panel panel = zoneSurface.Match(panels_Space, zone.GUID, tolerance, translation);
+                            //An aperture surface whose element still names its SAM aperture is identified by that,
+                            //wherever TAS put it (see Query.ApertureByElementName); geometry is the fallback.
+                            TBD.buildingElement buildingElement_Surface = zoneSurface.buildingElement;
+                            AperturePart aperturePart = AperturePart.Undefined;
+                            Aperture aperture = buildingElement_Surface == null ? null : Query.ApertureByElementName(buildingElement_Surface.name, buildingElement_Surface.BEType, apertures_Space, out aperturePart);
+
+                            Panel panel = aperture != null ? hosts_Space[aperture.Guid] : zoneSurface.Match(panels_Space, zone.GUID, tolerance, translation);
                             if(panel == null)
                             {
                                 continue;
@@ -193,7 +232,16 @@ namespace SAM.Analytical.Tas
                             List<Aperture> apertures = panel.Apertures;
                             if (apertures != null && apertures.Count != 0)
                             {
-                                Aperture aperture = zoneSurface.Match(apertures, zone.GUID, out AperturePart aperturePart, tolerance, translation);
+                                if (aperture == null)
+                                {
+                                    aperture = zoneSurface.Match(apertures, zone.GUID, out aperturePart, tolerance, translation);
+                                }
+                                else
+                                {
+                                    //The panel copy, which is what is re-stamped and put back below.
+                                    aperture = panel.GetAperture(aperture.Guid) ?? aperture;
+                                }
+
                                 if (aperture != null)
                                 {
                                     //The physical stamp is COLLECTED here and written after the pass, so both

@@ -79,10 +79,9 @@ jobs:
             # Current sow branch: base_ref on PR events, ref_name on push events.
             $sowRef = if ($baseRef -match '^sow/') { $baseRef } elseif ($refName -match '^sow/') { $refName } else { '' }
             if ($sowRef -and $sowRef -ne $headRef) { $candidates += $sowRef }
-            # A sow FEATURE branch (sow/2026-Q3-foo) has no counterpart in dependency repos, but its
+            # A sow FEATURE branch (sow/yyyy-Qn-foo) has no counterpart in dependency repos, but its
             # quarter branch does. On push events base_ref is empty, so derive the quarter from ref_name.
             if ($refName -match '^(sow/\d{4}-Q\d)' -and $Matches[1] -ne $sowRef -and $Matches[1] -ne $headRef) { $candidates += $Matches[1] }
-            $candidates += 'sow/2026-Q2'
             $cloned = $false
             foreach ($cand in $candidates) {
               $has = (git ls-remote --heads "https://github.com/$org/$r.git" $cand 2>$null | Out-String).Trim()
@@ -125,10 +124,9 @@ jobs:
             if ($headRef) { $candidates += $headRef }
             $sowRef = if ($baseRef -match '^sow/') { $baseRef } elseif ($refName -match '^sow/') { $refName } else { '' }
             if ($sowRef -and $sowRef -ne $headRef) { $candidates += $sowRef }
-            # A sow FEATURE branch (sow/2026-Q3-foo) has no counterpart in dependency repos, but its
+            # A sow FEATURE branch (sow/yyyy-Qn-foo) has no counterpart in dependency repos, but its
             # quarter branch does. On push events base_ref is empty, so derive the quarter from ref_name.
             if ($refName -match '^(sow/\d{4}-Q\d)' -and $Matches[1] -ne $sowRef -and $Matches[1] -ne $headRef) { $candidates += $Matches[1] }
-            $candidates += 'sow/2026-Q2'
             $cloned = $false
             foreach ($cand in $candidates) {
               $has = (git ls-remote --heads "https://github.com/$org/$r.git" $cand 2>$null | Out-String).Trim()
@@ -223,6 +221,41 @@ jobs:
             --logger 'console;verbosity=normal'
           if ($LASTEXITCODE -ne 0) { throw "Benchmark producer tests failed" }
 
+      - name: Run input-equivalence core tests (offline)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # S08 PR-A: the licence-free, COM-free input-equivalence evaluation core (reader-result and quantity DTOs,
+          # the S07 numeric rule and tolerance catalogue, the section 6 outcome states and rank gate, the independent
+          # expected-value calculations and the provisional OD-G1..G3 rules). It references only the already-built
+          # SAM/build SAM.Core and SAM.Geometry assemblies, so `dotnet test` builds and runs it without the TAS COM
+          # interop, a licence or the .NET Framework MSBuild.
+          $testProject = 'SAM_Tas/benchmark/SAM.Analytical.InputEquivalence.Tests/SAM.Analytical.InputEquivalence.Tests.csproj'
+          Write-Host "==> Testing: $testProject"
+          & dotnet test $testProject `
+            -c Release `
+            '/p:SAMVersion=${{ steps.ver.outputs.samversion }}' `
+            --logger 'console;verbosity=normal'
+          if ($LASTEXITCODE -ne 0) { throw "Input-equivalence core tests failed" }
+
+      - name: Run Tas native-input read-back tests (offline)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # S08 PR-B: the COM-free half of the licensed read-back harness (snapshot model, expected values, identity,
+          # comparison, report, calibration analysis), replaying the committed licensed evidence in
+          # Documentation/S08-PRB-ReadBack-evidence. It references only the S08 core and the already-built SAM/build
+          # assemblies, so `dotnet test` runs it without the TAS COM interop or a licence.
+          $testProject = 'SAM_Tas/SAM_Tas/SAM.Analytical.Tas.DirectT3D.ReadBack.Tests/SAM.Analytical.Tas.DirectT3D.ReadBack.Tests.csproj'
+          Write-Host "==> Testing: $testProject"
+          & dotnet test $testProject `
+            -c Release `
+            '/p:SAMVersion=${{ steps.ver.outputs.samversion }}' `
+            --logger 'console;verbosity=normal'
+          if ($LASTEXITCODE -ne 0) { throw "Tas native-input read-back tests failed" }
+
       - name: Run TM59 room-use regression tests
         shell: pwsh
         run: |
@@ -239,6 +272,22 @@ jobs:
             -c Release `
             --logger 'console;verbosity=normal'
           if ($LASTEXITCODE -ne 0) { throw "TM59 room-use regression tests failed" }
+
+      - name: Run native GenOpt adapter tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # SAM.Analytical.Tas.GenOpt.Tests: the native GenOpt adapter (mapping, Gate T file contract, workspace,
+          # retry/cancellation) and end-to-end replays of the SAM GenOpt golden traces through a stub TasGenExecute
+          # child process. COM-free and Tas-free; same HintPath pattern as the TM59 tests (built SAM_Tas/build and
+          # SAM/build assemblies), and it reads the golden traces from the sibling SAM checkout.
+          $testProject = 'SAM_Tas/SAM_Tas/SAM.Analytical.Tas.GenOpt.Tests/SAM.Analytical.Tas.GenOpt.Tests.csproj'
+          Write-Host "==> Testing: $testProject"
+          & dotnet test $testProject `
+            -c Release `
+            --logger 'console;verbosity=normal'
+          if ($LASTEXITCODE -ne 0) { throw "Native GenOpt adapter tests failed" }
 
       - name: Upload build folders (optional)
         uses: actions/upload-artifact@v4
