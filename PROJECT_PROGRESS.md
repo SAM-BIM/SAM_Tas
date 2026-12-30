@@ -1,8 +1,16 @@
 # Project progress: SAM_Tas (2027-Q1)
 
-Last updated: 2026-12-29. Active quarter: `sow/2027-Q1`. Frozen quarter: `sow/2026-Q4`.
+Last updated: 2026-12-30. Active quarter: `sow/2027-Q1`. Frozen quarter: `sow/2026-Q4`.
 
 This file starts the 2027-Q1 record. It does not repeat Q4 history: read the frozen Q4 record with `git show f9b3ba88040d35b20e3c13f7798a8d4997d4bb6d:PROJECT_PROGRESS.md`.
+
+## Closeout: SAM_Tas#112 (default Tas files) - 2026-12-30
+
+- **PR/status:** [SAM_Tas#112](https://github.com/SAM-BIM/SAM_Tas/pull/112) merged into `sow/2027-Q1` at `278db95aa43880699a0f1f04bd775c9d1afc7c6a` on the owner's instruction.
+- **Work:** `Query.DefaultPath` finds each default Tas file on its own (`Core.Query.ResourcesPath`, SAM#252), so other files in `Documents\SAM\resources\Analytical` no longer hide the installed calendar and Part L files. The user's own copy still wins. Files: `DefaultFilePath.cs`, `DefaultPathTests.cs`.
+- **Validation:** content `9d7cbbc2`, head `a2cffc9e`; PR build and SPDX checks passed (run 52818445506); TM59 project 1264/1264 locally; the new tests fail without the fix. No review was posted.
+- **Remaining gaps:** not run in Rhino or with a real Tas run. Building `SAM.Core.Tas` copies the Tas files to `Documents\SAM`, which hides this fault when retesting.
+- **Next:** SAM_Deploy#72 takes this commit for an unpublished test installer; owner tests it. Record: `Documentation/Agent-Continuity-Tas-Default-Files-Q1.md`.
 
 ## Closeout: SAM_Tas#111 (2027-Q1 bootstrap) - 2026-12-29
 
